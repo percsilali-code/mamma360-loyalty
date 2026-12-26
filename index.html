@@ -63,7 +63,8 @@ li{font-size:.85rem;margin:5px 0;color:var(--mut)}
     <button id="pinBtn" type="button">Belépés</button>
   </div>
   <div id="work" hidden>
-    <div class="row">
+      <p id="staffStats">Regisztrált kártyák: <strong id="staffCardCount">—</strong></p>
+      <div class="row">
       <input id="lookup" placeholder="M360-XXXXXX">
       <button id="findBtn" type="button">Keresés</button>
       <button id="camBtn" type="button">Kamera</button>
@@ -99,7 +100,25 @@ const LOCAL_PIN = "2026"; // Csak helyi teszthez; online módban a Supabase RPC 
 const KEY = "mamma360_v3", MINE = "mamma360_mine";
 const hasSupabase = () => Boolean(SB_URL && SB_ANON_KEY);
 const $ = id => document.getElementById(id);
-
+async function refreshStaffCardCount() {
+  const el = $("staffCardCount");
+  if (!el || !hasSupabase()) return;
+  try {
+    const res = await fetch(`${cleanUrl(SB_URL)}/rest/v1/cards?select=id`, {
+      method: "HEAD",
+      headers: {
+        apikey: SB_ANON_KEY,
+        Authorization: `Bearer ${SB_ANON_KEY}`,
+        Prefer: "count=exact"
+      }
+    });
+    const range = res.headers.get("content-range") || "";
+    const total = range.includes("/") ? range.split("/")[1] : "?";
+    el.textContent = total;
+  } catch {
+    el.textContent = "?";
+  }
+}
 let memory = { cards: {}, log: [] }, memMine = "";
 let staffPinMem = "";
 let selected = "", scanner = null, timer, lastQrPayload = "";
