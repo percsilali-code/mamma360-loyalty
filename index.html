@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2a1a14">
+<title>Mamma360 hűségkártya</title>
+<style>
+:root{--bg:#f3eee6;--card:#fff;--ink:#2a1a14;--mut:#6c5a52;--red:#b3401f;--green:#1f6b45;--line:#ddcfc0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:16px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font:700 2rem Georgia,serif;margin:4px 0}
+.badge{font-size:.75rem;font-weight:700;padding:5px 10px;border-radius:999px;background:#e4d6c7;color:var(--ink);white-space:nowrap}
+.badge.on{background:#dff3e8;color:var(--green)}
+p{margin:6px 0;color:var(--mut)}
+section,.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:12px}
+nav,.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+button,input{font:inherit;padding:11px 13px;border-radius:9px;border:1px solid var(--line)}
+button{background:var(--ink);color:#fff;cursor:pointer;font-weight:600}
+button:disabled{opacity:.45;cursor:not-allowed}
+nav button{flex:1;background:var(--card);color:var(--ink)}
+nav button.on{background:var(--red);color:#fff;border-color:var(--red)}
+input{flex:1;min-width:140px}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:9px;margin:14px 0}
+.s{aspect-ratio:1;border:2px dashed var(--line);border-radius:50%;display:grid;place-items:center;color:var(--mut);font-weight:700}
+.s.on{background:var(--red);border:2px solid var(--red);color:#fff}
+.s.rew.on{background:var(--green);border-color:var(--green)}
+canvas{display:block;margin:12px auto 0;max-width:100%}
+#msg{position:sticky;bottom:10px;margin-top:12px;padding:12px;border-radius:10px;background:var(--green);color:#fff;font-weight:600}
+#msg.err{background:#8f1f1f}
+[hidden]{display:none!important}
+ul{padding-left:18px;margin:10px 0}
+li{font-size:.85rem;margin:5px 0;color:var(--mut)}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.1/build/qrcode.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+</head>
+<body>
+<main>
+<div class="head">
+  <h1>Mamma360</h1>
+  <span class="badge" id="modeBadge">Helyi mód</span>
+</div>
+<p>10 pecsét után jár a jutalom.</p>
+<nav><button id="tGuest" class="on" type="button">Vendég</button><button id="tStaff" type="button">Pincér</button></nav>
+
+<section id="guest">
+  <strong id="gId"></strong>
+  <div class="grid" id="gGrid"></div>
+  <p id="gInfo"></p>
+  <canvas id="qr"></canvas>
+  <div class="row">
+    <button id="refreshBtn" type="button" style="flex:1;background:var(--card);color:var(--ink)">Állapot frissítése</button>
+    <button id="copyBtn" type="button" style="flex:1;background:var(--red)">Link másolása</button>
+  </div>
+</section>
+
+<section id="staff" hidden>
+  <div id="login" class="row">
+    <input id="pin" type="password" inputmode="numeric" placeholder="PIN-kód">
+    <button id="pinBtn" type="button">Belépés</button>
+  </div>
+  <div id="work" hidden>
+    <div class="row">
+      <input id="lookup" placeholder="M360-XXXXXX">
+      <button id="findBtn" type="button">Keresés</button>
+      <button id="camBtn" type="button">Kamera</button>
+      <button id="mineBtn" type="button">Itteni vendégkártya</button>
+    </div>
+    <div id="reader"></div>
+    <div class="box" id="sel" hidden>
+      <strong id="sId"></strong>
+      <p id="sInfo"></p>
+      <div class="row">
+        <button id="addBtn" type="button" style="background:var(--red)">Pecsét hozzáadása</button>
+        <button id="forceBtn" type="button">Kényszerített +1</button>
+        <button id="redeemBtn" type="button" style="background:var(--green)">Jutalom beváltása</button>
+        <button id="undoBtn" type="button" style="background:var(--card);color:var(--ink)">Visszavonás</button>
+      </div>
+    </div>
+    <ul id="log"></ul>
+    <button id="outBtn" type="button" style="background:var(--card);color:var(--ink)">Kilépés</button>
+  </div>
+</section>
+<div id="msg" role="status" hidden></div>
+</main>
+<script>
+"use strict";
+
+// ===== SUPABASE BEÁLLÍTÁS (IDE ÍRD BE A KÉT KULCSOT) ====
+const SB_URL = "https://tbuokqvqyngfigwimocm.supabase.co"; 
+const SB_ANON_KEY = "sb_publishable_30aiPmhhy3fsieumxfxr1A_YK0dSfCB";
+// =========================================================
+
+const MAX = 10, COOLDOWN = 4 * 60 * 60 * 1000;
+const LOCAL_PIN = "2026"; // Csak helyi teszthez; online módban a Supabase RPC ellenőrzi
+const KEY = "mamma360_v3", MINE = "mamma360_mine";
+const hasSupabase = () => Boolean(SB_URL && SB_ANON_KEY);
+const $ = id => document.getElementById(id);
+
+let memory = { cards: {}, log: [] }, memMine = "";
+let staffPinMem = "";
+let selected = "", scanner = null, timer, lastQrPayload = "";
+
+const db = {
+  load(){
+    try{
+      const d = JSON.parse(localStorage.getItem(KEY));
+      if(d && d.cards && Array.isArray(d.log)) return d;
+    }catch(e){}
+    return memory;
+  },
+  save(d){
+    memory = d;
+    try{ localStorage.setItem(KEY, JSON.stringify(d)); }catch(e){}
+  }
+};
+
+function cleanUrl(u){ return String(u || "").replace(/\/+$/, ""); }
+
+async function sbFetchCard(id){
+  if(!hasSupabase()) return null;
+  const r = await fetch(`${cleanUrl(SB_URL)}/rest/v1/cards?id=eq.${encodeURIComponent(id)}&select=*`, {
+    headers: { apikey: SB_ANON_KEY, Authorization: `Bearer ${SB_ANON_KEY}` }
+  });
+  if(!r.ok) return null;
+  const rows = await r.json();
+  if(!rows[0]) return { id, stamps: 0, redeemed: 0, last: 0 };
+  return {
+    id: rows[0].id,
+    stamps: Number(rows[0].stamps || 0),
+    redeemed: Number(rows[0].redeemed || 0),
+    last: rows[0].last_stamp_at ? new Date(rows[0].last_stamp_at).getTime() : 0
+  };
+}
+
+async function sbFetchLogs(id){
+  if(!hasSupabase()) return null;
+  const r = await fetch(
+    `${cleanUrl(SB_URL)}/rest/v1/logs?card_id=eq.${encodeURIComponent(id)}&order=id.desc&limit=8`,
+    { headers: { apikey: SB_ANON_KEY, Authorization: `Bearer ${SB_ANON_KEY}` } }
+  );
+  if(!r.ok) return null;
+  const rows = await r.json();
+  return rows.map(l => ({
+    id: l.card_id,
+    action: l.action === "stamp" ? "pecsét" : l.action === "redeem" ? "beváltás" : "visszavonás",
+    time: new Date(l.created_at).getTime()
+  }));
+}
+
+async function sbStaffAction(pin, cardId, action, force){
+  const r = await fetch(`${cleanUrl(SB_URL)}/rest/v1/rpc/staff_card_action`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: SB_ANON_KEY,
+      Authorization: `Bearer ${SB_ANON_KEY}`
+    },
+    body: JSON.stringify({
+      p_pin: pin,
+      p_card_id: cardId,
+      p_action: action,
+      p_force: Boolean(force)
+    })
+  });
+  const data = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(data.message || "RPC_ERROR");
+  return {
+    id: data.id,
+    stamps: Number(data.stamps || 0),
+    redeemed: Number(data.redeemed || 0),
+    last: data.last_stamp_at ? new Date(data.last_stamp_at).getTime() : 0
+  };
+}
+
+const newId = () => "M360-" + Array.from({ length: 6 }, () =>
+  "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)]).join("");
+const parseId = t => (String(t).toUpperCase().match(/M360-[A-Z0-9]{6}(?![A-Z0-9])/) || [""])[0];
+
+function ensureCard(d, id){
+  if(!d.cards[id]) d.cards[id] = { stamps: 0, redeemed: 0, last: 0 };
+  return d.cards[id];
+}
+
+function myId(){
+  let id = parseId(new URLSearchParams(location.search).get("card") || "");
+  try{ id = id || parseId(localStorage.getItem(MINE) || ""); }catch(e){}
+  id = id || memMine || newId();
+  memMine = id;
+  try{ localStorage.setItem(MINE, id); }catch(e){}
+  const d = db.load();
+  if(!d.cards[id]){ ensureCard(d, id); db.save(d); }
+  return id;
+}
+
+const mine = myId();
+
+function say(text, err){
+  const m = $("msg");
+  m.textContent = text;
+  m.className = err ? "err" : "";
+  m.hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => m.hidden = true, 4000);
+}
+
+function shareUrl(id){
+  return location.protocol.startsWith("http")
+    ? location.origin + location.pathname + "?card=" + encodeURIComponent(id)
+    : id;
+}
+
+function drawQr(){
+  if(!window.QRCode) return;
+  const payload = shareUrl(mine);
+  if(payload === lastQrPayload && $("qr").width > 0) return;
+  lastQrPayload = payload;
+  QRCode.toCanvas($("qr"), payload, { width: 200 }, e => {
+    if(e){ lastQrPayload = ""; say("A QR-kód nem készült el.", true); }
+  });
+}
+
+function renderLogs(rows){
+  $("log").replaceChildren(...rows.map(l => {
+    const e = document.createElement("li");
+    e.textContent = new Date(l.time).toLocaleString("hu-HU") + " — " + l.id + ": " + l.action;
+    return e;
+  }));
+}
+
+function render(){
+  const d = db.load(), c = ensureCard(d, mine);
+  $("gId").textContent = mine;
+  $("gGrid").replaceChildren(...Array.from({ length: MAX }, (_, i) => {
+    const e = document.createElement("div");
+    e.className = "s" + (i === MAX - 1 ? " rew" : "") + (i < c.stamps ? " on" : "");
+    e.textContent = i === MAX - 1 ? "★" : String(i + 1);
+    return e;
+  }));
+  $("gInfo").textContent =
+    (c.stamps >= MAX ? "Megvan a jutalom! Mutasd meg a pincérnek. " : "Még " + (MAX - c.stamps) + " pecsét hiányzik. ") +
+    "Beváltott jutalmak: " + c.redeemed;
+
+  const s = selected ? d.cards[selected] : null;
+  $("sel").hidden = !s;
+  if(s){
+    $("sId").textContent = selected;
+    $("sInfo").textContent = "Pecsétek: " + s.stamps + " / " + MAX + " • beváltva: " + s.redeemed;
+    $("addBtn").disabled = s.stamps >= MAX;
+    $("forceBtn").disabled = s.stamps >= MAX;
+    $("redeemBtn").disabled = s.stamps < MAX;
+  }
+  renderLogs(d.log.slice(-8).reverse());
+  drawQr();
+}
+
+async function syncCardFromServer(id, showToast){
+  if(!hasSupabase() || !id) return;
+  try{
+    const remote = await sbFetchCard(id);
+    if(remote){
+      const d = db.load();
+      d.cards[id] = { stamps: remote.stamps, redeemed: remote.redeemed, last: remote.last };
+      db.save(d);
+      render();
+      if(showToast) say("Állapot frissítve.");
+    }
+    if(id === selected){
+      const logs = await sbFetchLogs(id);
+      if(logs) renderLogs(logs);
+    }
+  }catch(e){
+    if(showToast) say("Nem sikerült frissíteni a szerverről.", true);
+  }
+}
+
+async function select(text){
+  const id = parseId(text);
+  if(!id){
+    selected = ""; render();
+    say("Érvénytelen kártyakód (M360-XXXXXX).", true);
+    return;
+  }
+  const d = db.load();
+  if(!d.cards[id]){ ensureCard(d, id); db.save(d); }
+  selected = id;
+  $("lookup").value = id;
+  render();
+  if(hasSupabase()) await syncCardFromServer(id, false);
+}
+
+function mapRpcError(msg){
+  if(msg.includes("INVALID_PIN")) return "Hibás PIN-kód.";
+  if(msg.includes("COOLDOWN_ACTIVE")) return "Még tart a 4 órás várakozás (használd a Kényszerített +1 gombot).";
+  if(msg.includes("MAX_STAMPS")) return "Már 10/10 — előbb váltsd be a jutalmat.";
+  if(msg.includes("NOT_READY")) return "Még nincs meg a 10 pecsét.";
+  if(msg.includes("NOTHING_TO_UNDO")) return "Nincs mit visszavonni.";
+  return "Hiba: " + msg;
+}
+
+async function change(action, force){
+  if(!selected) return;
+  if(action === "beváltás" && !confirm("Beváltod a jutalmat?")) return;
+
+  if(hasSupabase()){
+    const rpcAction = action === "pecsét" ? "stamp" : "redeem";
+    try{
+      const updated = await sbStaffAction(staffPinMem, selected, rpcAction, force);
+      const d = db.load();
+      d.cards[selected] = { stamps: updated.stamps, redeemed: updated.redeemed, last: updated.last };
+      db.save(d);
+      render();
+      const logs = await sbFetchLogs(selected);
+      if(logs) renderLogs(logs);
+      say(action === "pecsét" ? "Pecsét hozzáadva (szinkronizálva)." : "Jutalom beváltva (szinkronizálva).");
+    }catch(e){
+      say(mapRpcError(e.message || ""), true);
+    }
+    return;
+  }
+
+  const d = db.load(), c = ensureCard(d, selected);
+  const before = { ...c };
+  if(action === "pecsét"){
+    if(c.stamps >= MAX) return;
+    const wait = c.last + COOLDOWN - Date.now();
+    if(!force && wait > 0 && !confirm("Még " + Math.ceil(wait / 60000) + " perc a várakozásból. Mégis pecsételsz?")) return;
+    c.stamps++; c.last = Date.now();
+  }else{
+    if(c.stamps < MAX) return;
+    c.stamps = 0; c.redeemed++;
+  }
+  d.log.push({ id: selected, action, before, time: Date.now() });
+  d.log = d.log.slice(-200);
+  db.save(d);
+  render();
+  say(action === "pecsét" ? "Pecsét hozzáadva." : "Jutalom beváltva.");
+}
+
+async function undo(){
+  if(!selected) return;
+  if(hasSupabase()){
+    try{
+      const updated = await sbStaffAction(staffPinMem, selected, "undo", false);
+      const d = db.load();
+      d.cards[selected] = { stamps: updated.stamps, redeemed: updated.redeemed, last: updated.last };
+      db.save(d);
+      render();
+      const logs = await sbFetchLogs(selected);
+      if(logs) renderLogs(logs);
+      say("Visszavonva (szinkronizálva).");
+    }catch(e){
+      say(mapRpcError(e.message || ""), true);
+    }
+    return;
+  }
+
+  const d = db.load();
+  for(let i = d.log.length - 1; i >= 0; i--){
+    const l = d.log[i];
+    if(l.id === selected && l.before){
+      d.cards[selected] = l.before;
+      d.log.splice(i, 1);
+      db.save(d);
+      render();
+      say("Visszavonva.");
+      return;
+    }
+  }
+  say("Nincs mit visszavonni.", true);
+}
+
+async function stopCam(){
+  if(!scanner) return;
+  const s = scanner; scanner = null;
+  try{ await s.stop(); s.clear(); }catch(e){}
+}
+
+async function toggleCam(){
+  if(scanner) return stopCam();
+  if(!window.Html5Qrcode) return say("A kameraolvasó nem töltődött be.", true);
+  scanner = new Html5Qrcode("reader");
+  try{
+    await scanner.start({ facingMode: "environment" }, { fps: 10, qrbox: 220 },
+      async text => { await stopCam(); await select(text); });
+  }catch(e){
+    scanner = null;
+    say("A kamera nem indult el. HTTPS és engedély kell hozzá.", true);
+  }
+}
+
+function tab(staff){
+  $("guest").hidden = staff;
+  $("staff").hidden = !staff;
+  $("tStaff").className = staff ? "on" : "";
+  $("tGuest").className = staff ? "" : "on";
+  if(!staff){
+    stopCam();
+    syncCardFromServer(mine, false);
+  }
+}
+
+function login(on){
+  $("login").hidden = on;
+  $("work").hidden = !on;
+  if(!on){
+    staffPinMem = "";
+    selected = "";
+    $("pin").value = "";
+    stopCam();
+    render();
+  }
+}
+
+$("tGuest").onclick = () => tab(false);
+$("tStaff").onclick = () => tab(true);
+$("pinBtn").onclick = () => {
+  const val = $("pin").value.trim();
+  if(!val) return say("Add meg a PIN-kódot.", true);
+  if(val !== LOCAL_PIN) return say("Hibás PIN-kód.", true);
+  staffPinMem = val;
+  $("pin").value = "";
+  login(true);
+};
+$("pin").onkeydown = e => { if(e.key === "Enter") $("pinBtn").click(); };
+$("outBtn").onclick = () => login(false);
+$("findBtn").onclick = () => select($("lookup").value);
+$("lookup").onkeydown = e => { if(e.key === "Enter") $("findBtn").click(); };
+$("mineBtn").onclick = () => select(mine);
+$("camBtn").onclick = toggleCam;
+$("addBtn").onclick = () => change("pecsét", false);
+$("forceBtn").onclick = () => change("pecsét", true);
+$("redeemBtn").onclick = () => change("beváltás", false);
+$("undoBtn").onclick = undo;
+$("refreshBtn").onclick = () => hasSupabase() ? syncCardFromServer(mine, true) : (render(), say("Frissítve."));
+$("copyBtn").onclick = async () => {
+  const u = shareUrl(mine);
+  try{ await navigator.clipboard.writeText(u); say("Link másolva."); }
+  catch(e){ say(u); }
+};
+addEventListener("storage", render);
+
+if(hasSupabase()){
+  $("modeBadge").textContent = "Online mód";
+  $("modeBadge").classList.add("on");
+}
+
+const urlCard = parseId(new URLSearchParams(location.search).get("card") || "");
+if (urlCard) {
+  selected = urlCard;
+  mine = urlCard;
+  try{ localStorage.setItem(MINE, urlCard); }catch(e){}
+  tab(false);
+}
+render();
+if(hasSupabase()) syncCardFromServer(mine, false);
+if(!window.QRCode){
+  setTimeout(() => {
+    if(window.QRCode) drawQr();
+    else say("A QR-könyvtár nem töltődött be. Van internet?", true);
+  }, 1200);
+}
+</script>
+</body>
+</html>
