@@ -425,7 +425,9 @@ function tab(staff){
 function login(on){
   $("login").hidden = on;
   $("work").hidden = !on;
-  if(!on){
+  if(on){
+    refreshStaffCardCount();
+  }else{
     staffPinMem = "";
     selected = "";
     $("pin").value = "";
